@@ -4156,7 +4156,7 @@ def gerar_diagnostico_gemini(renda, contas, dividas, aportes):
                     if(rates.size && (!best.size||Math.max(...rates.keys())>Math.max(...best.keys())||rates.size>best.size)){
                         best=rates;source=url===urls[0]?'direto':'cache GitHub';
                     }
-                    if(url===urls[0]&&rates.size)break;
+                    // Compare both sources; the cache may have a newer publication.
                 }catch(error){console.warn('Consulta CDI:',error);}
             }
             if(invCdiData.key!==key)return;
@@ -4204,9 +4204,11 @@ def gerar_diagnostico_gemini(renda, contas, dividas, aportes):
             const official=invCdiData.status==='ready';
             let estimatedCutoff=todayUTC-dayMs;
             while(!invBusinessDay(estimatedCutoff))estimatedCutoff-=dayMs;
-            const cutoff=official?invCdiData.latest:estimatedCutoff;
+            const cutoff=official?Math.max(invCdiData.latest,estimatedCutoff):estimatedCutoff;
+            const confirmedCutoff=official?invCdiData.latest:null;
+            const pending=confirmedCutoff===null||cutoff>confirmedCutoff;
             document.getElementById('inv-cdi-status').textContent=official
-                ? 'CDI oficial BCB (SGS 12, '+invCdiData.source+') até '+invIso(cutoff).split('-').reverse().join('/')
+                ? 'CDI oficial BCB (SGS 12, '+invCdiData.source+') até '+invIso(confirmedCutoff).split('-').reverse().join('/')+(pending?' | Dias úteis pendentes estimados até '+invIso(cutoff).split('-').reverse().join('/'):'')
                 : 'CDI oficial '+(invCdiData.status==='loading'?'em consulta':'indisponível')+' — estimativa pela taxa configurada até '+invIso(cutoff).split('-').reverse().join('/')+'.';
             addLot(initial,dateAt(firstMonth,1)-dayMs,true);
             ensureInvestmentEntries();
@@ -4258,12 +4260,14 @@ def gerar_diagnostico_gemini(renda, contas, dividas, aportes):
                 estIofTotal=state.investmentConfig.useIR?v.iof:0;
                 const netBalance=currentBalance-estIrTotal-estIofTotal;
                 const irRate=v.gain-v.iof>0?v.ir/(v.gain-v.iof):0;
-                const current=i===0?valuation(cutoff,official,todayUTC):null;
+                const current=i===0?valuation(cutoff,false,todayUTC):null;
+                const confirmed=i===0&&official?valuation(confirmedCutoff,true,todayUTC):null;
+                const provisional=current?Math.max(0,current.gain-(confirmed?confirmed.gain:0)):0;
                 const accrued=current?current.gain:null;
                 if(current){
                     const ir=state.investmentConfig.useIR?current.ir:0,iof=state.investmentConfig.useIR?current.iof:0;
                     document.getElementById('inv-current-summary').textContent=
-                        'Rendimento estimado até '+invIso(cutoff).split('-').reverse().join('/')+': '+formatBRL(current.gain)+'\nIR: '+formatBRL(ir)+' | IOF: '+formatBRL(iof)+'\nSaldo bruto: '+formatBRL(current.principal+current.gain)+' | Saldo líquido: '+formatBRL(current.principal+current.gain-ir-iof);
+                        'Rendimento estimado até '+invIso(cutoff).split('-').reverse().join('/')+': '+formatBRL(current.gain)+'\nCom CDI oficial: '+(confirmed?formatBRL(confirmed.gain):'indisponível')+' | Provisório: '+formatBRL(provisional)+'\nIR: '+formatBRL(ir)+' | IOF: '+formatBRL(iof)+'\nSaldo bruto: '+formatBRL(current.principal+current.gain)+' | Saldo líquido: '+formatBRL(current.principal+current.gain-ir-iof);
                 }
                 chartLabels.push(monthLabel.split(' ')[0]);
                 chartInvestedData.push(totalInvested);
@@ -4273,7 +4277,7 @@ def gerar_diagnostico_gemini(renda, contas, dividas, aportes):
                 tr.innerHTML = '<td class="py-3 px-4 font-semibold text-slate-200 capitalize">' + monthLabel + '</td>' +
                     '<td class="py-3 px-4">' + formatBRL(startBalance - aporte) + '</td>' +
                     '<td class="py-3 px-4 text-emerald-400 font-medium">+' + formatBRL(aporte) + '<span class="block text-[10px] text-slate-500">' + (hasActual ? 'Realizado' : (i === 0 ? 'Sem registro' : 'Planejado')) + '</span></td>' +
-                    '<td class="py-3 px-4 text-cyan-400 font-semibold">+' + formatBRL(monthInterest) + (i===0 ? '<span class="block text-[10px] text-slate-400">Até última apuração (est.): '+formatBRL(accrued)+'</span>' : '') + '</td>' +
+                    '<td class="py-3 px-4 text-cyan-400 font-semibold">+' + formatBRL(monthInterest) + (i===0 ? '<span class="block text-[10px] text-slate-400">Até último dia útil (est.): '+formatBRL(accrued)+'</span>' : '') + '</td>' +
                     '<td class="py-3 px-4"><span class="bg-slate-800 text-slate-400 px-2 py-0.5 rounded text-[11px]">' + (state.investmentConfig.useIR ? (irRate * 100).toFixed(1) + '% efetiva' : 'OFF') + '</span></td>' +
                     '<td class="py-3 px-4 font-bold text-white">' + formatBRL(currentBalance) + '</td>' +
                     '<td class="py-3 px-4 text-right font-bold text-emerald-400">' + formatBRL(netBalance) + '</td>';
