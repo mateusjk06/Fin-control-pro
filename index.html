@@ -2395,7 +2395,7 @@ def gerar_diagnostico_gemini(renda, contas, dividas, aportes):
         function refreshCurrentIncomeBreakdown() {
             const info=monthlyIncomeParts(currentInvestmentMonthKey());
             const el=document.getElementById('income-breakdown-current');
-            if(el) el.textContent=incomeText('current').replace('{base}',formatBRL(info.main)).replace('{extra}',formatBRL(info.extras));
+            if(el) el.textContent=incomeText('current').replace('{base}',formatBRL(info.main)).replace('{extra}',formatBRL(info.extras)) + ' · Extra passada: ' + formatBRL(monthlyCarry(currentInvestmentMonthKey()));
         }
         function refreshIncomeManager() {
             const monthElement=document.getElementById('inp-income-month');
@@ -2405,8 +2405,8 @@ def gerar_diagnostico_gemini(renda, contas, dividas, aportes):
             const info=monthlyIncomeParts(month);
             document.getElementById('inp-new-income').value=state.income;
             document.getElementById('inp-income-adjust').value=info.hasOverride?state.monthlyIncomeOverrides[month]:'';
-            document.getElementById('income-month-total').textContent=formatBRL(info.total);
-            document.getElementById('income-month-breakdown').textContent=incomeText('breakdown').replace('{base}',formatBRL(info.main)).replace('{extra}',formatBRL(info.extras));
+            document.getElementById('income-month-total').textContent=formatBRL(info.total+monthlyCarry(month));
+            document.getElementById('income-month-breakdown').textContent=incomeText('breakdown').replace('{base}',formatBRL(info.main)).replace('{extra}',formatBRL(info.extras)) + ' · Extra passada: ' + formatBRL(monthlyCarry(month));
             const list=document.getElementById('income-extras-list');list.replaceChildren();
             const extras=Array.isArray(state.monthlyExtraIncome?.[month])?state.monthlyExtraIncome[month]:[];
             if(!extras.length){
@@ -2769,6 +2769,33 @@ def gerar_diagnostico_gemini(renda, contas, dividas, aportes):
             return Math.max(0, Number(raw) || 0);
         }
 
+        // Carry is calculated from recorded months, not from the visible report range.
+        function monthlyCarry(month) {
+            const current = currentInvestmentMonthKey();
+            const keys = [
+                ...Object.keys(state.monthlyIncomeOverrides || {}),
+                ...Object.keys(state.monthlyExtraIncome || {}),
+                ...Object.keys(state.monthlyInvestments || {}),
+                ...Object.keys(state.monthlyAmortizations || {}),
+                ...Object.keys(state.monthlyOpeningBalances || {}),
+                ...(state.bills || []).map(b=>String(b.date||'').slice(0,7)),
+                ...(state.debts || []).flatMap(d=>(d.schedule||[]).filter(p=>p.paidAt).map(p=>String(p.date||p.paidAt).slice(0,7))),
+                ...(state.creditCards || []).flatMap(card=>Object.keys(cardInvoices(card)).map(k=>cardInvoiceDueDate(card,k).slice(0,7)))
+            ].filter(k=>validIncomeMonth(k) && k<month).sort();
+            let cursor=keys[0] || month;
+            let carry=0;
+            while(cursor<month) {
+                if(Object.prototype.hasOwnProperty.call(state.monthlyOpeningBalances||{},cursor)) carry=Number(state.monthlyOpeningBalances[cursor])||0;
+                const dt=new Date(cursor+'-01T12:00:00');
+                const bills=(state.bills||[]).reduce((s,b)=>s+(billOccursInMonth(b,dt)?billAmountForAnalysis(b):0),0);
+                const debts=(state.debts||[]).flatMap(d=>debtInstallmentsForMonth(d,cursor,current)).reduce((s,p)=>s+p.amount,0);
+                const actual=Object.prototype.hasOwnProperty.call(state.monthlyInvestments||{},cursor);
+                const invest=actual?Math.max(0,Number(state.monthlyInvestments[cursor])||0):cursor>current?Math.max(0,Number(state.investmentConfig.monthly)||0):0;
+                carry=Math.round((carry+monthlyIncomeParts(cursor).total-bills-debts-cardInvoiceAmount(cursor)-invest-Math.max(0,Number(state.monthlyAmortizations?.[cursor])||0))*100)/100;
+                cursor=addMonths(cursor+'-01',1).slice(0,7);
+            }
+            return Object.prototype.hasOwnProperty.call(state.monthlyOpeningBalances||{},month)?Number(state.monthlyOpeningBalances[month])||0:carry;
+        }
         function renderHistoryAnalysis() {
             const table = document.getElementById('history-table');
             if (!table) return;
@@ -2779,7 +2806,7 @@ def gerar_diagnostico_gemini(renda, contas, dividas, aportes):
             const currentKey = currentInvestmentMonthKey(now);
             const rows = [];
             const payoffPlan = state.aiPayoffPlan;
-            let cumulative = Number(state.monthlyOpeningBalances?.[selectedStart]) || 0, incomeTotal = 0, expenseTotal = 0, investmentTotal = 0;
+            let cumulative = monthlyCarry(selectedStart), incomeTotal = 0, expenseTotal = 0, investmentTotal = 0;
 
             for (let i = 0; i < months; i++) {
                 const dt = new Date(start.getFullYear(), start.getMonth() + i, 1);
@@ -2810,11 +2837,12 @@ def gerar_diagnostico_gemini(renda, contas, dividas, aportes):
                 const monthlyIncome = monthlyIncomeParts(monthKey);
                 const net = monthlyIncome.total - bills - debtPay - investment - actualExtra;
                 if (Object.prototype.hasOwnProperty.call(state.monthlyOpeningBalances || {},monthKey)) cumulative = Number(state.monthlyOpeningBalances[monthKey]) || 0;
-                cumulative += net;
+                const openingBalance = cumulative;
+                cumulative = Math.round((cumulative + net)*100)/100;
                 incomeTotal += monthlyIncome.total;
                 expenseTotal += bills + debtPay;
                 investmentTotal += investment;
-                rows.push({ key, monthKey, income: monthlyIncome.total, extraIncome: monthlyIncome.extras, bills, debtPay, debtInstallments, cardInvoicesTotal, paidDebtThisMonth, investment, plannedInvestment, plannedExtra, actualExtra, investmentStatus: hasActualInvestment ? 'Realizado' : (isFuture ? 'Planejado' : 'Sem registro'), net, cumulative });
+                rows.push({ key, monthKey, openingBalance, income: monthlyIncome.total, extraIncome: monthlyIncome.extras, bills, debtPay, debtInstallments, cardInvoicesTotal, paidDebtThisMonth, investment, plannedInvestment, plannedExtra, actualExtra, investmentStatus: hasActualInvestment ? 'Realizado' : (isFuture ? 'Planejado' : 'Sem registro'), net, cumulative });
             }
 
             const actualInvestmentTotal = rows.reduce((sum, row) => sum + Math.max(0, Number((state.monthlyInvestments || {})[row.monthKey]) || 0), 0);
@@ -3231,13 +3259,13 @@ def gerar_diagnostico_gemini(renda, contas, dividas, aportes):
             const monthlyField = document.getElementById('inv-monthly');
             if (monthlyField && Number(monthlyField.value) !== Number(state.investmentConfig.monthly)) monthlyField.value = state.investmentConfig.monthly;
 
-            const currentIncome = monthlyIncomeParts(currentInvestmentMonthKey()).total;
-            const freeBalance = currentIncome - (totalBills + totalDebtsPay + monthlyInvest);
-            const opening = state.monthlyOpeningBalances?.[dashboardMonth];
+            const opening = monthlyCarry(dashboardMonth);
+            const currentIncome = monthlyIncomeParts(dashboardMonth).total + opening;
+            const freeBalance = currentIncome - (totalBills + totalDebtsPay + monthlyInvest + Math.max(0,Number(state.monthlyAmortizations?.[dashboardMonth])||0));
             const balanceEl = document.getElementById('card-free-balance');
             let openingEl = document.getElementById('dashboard-opening-balance');
             if (!openingEl) { openingEl = document.createElement('div'); openingEl.id = 'dashboard-opening-balance'; openingEl.className = 'text-xs text-slate-400 mt-2'; balanceEl.after(openingEl); }
-            openingEl.textContent = opening === undefined ? 'Saldo anterior não informado' : 'Saldo anterior: ' + formatBRL(opening) + ' · Projeção com saldo anterior: ' + formatBRL(Number(opening)+freeBalance);
+            openingEl.textContent = (opening<0?'Déficit anterior: ':'Extra passada: ') + formatBRL(opening);
             const committedPct = Math.round(((totalBills + totalDebtsPay + monthlyInvest) / Math.max(currentIncome, 1)) * 100);
 
             document.getElementById('hdr-income').innerText = formatBRL(currentIncome);
