@@ -734,7 +734,7 @@
                     <p class="text-xs text-slate-400">Compare receitas, contas, parcelas e saldo projetado mês a mês.</p>
                 </div>
                 <div class="flex items-center gap-2">
-                    <label for="history-months" class="text-xs text-slate-400">Período</label>
+                    <input type="month" id="history-start" aria-label="Mês inicial da análise" class="bg-slate-950 text-white rounded p-2 text-xs"><label for="history-months" class="text-xs text-slate-400">Período</label>
                     <select id="history-months" class="bg-slate-950 border border-slate-700 rounded-lg px-3 py-2 text-xs text-white">
                         <option value="3">3 meses</option><option value="6">6 meses</option><option value="12" selected>12 meses</option><option value="24">24 meses</option>
                     </select>
@@ -2279,17 +2279,17 @@ def gerar_diagnostico_gemini(renda, contas, dividas, aportes):
                     entries.push({id:String(id).slice(0,90),title:String(title||'Vencimento').slice(0,65),date:asKey(date),amount:Math.max(0,Number(amount)||0),currency:state.currency||'BRL'});
             };
             for(const bill of (state.bills||[])) {
-                if(bill.paid)continue;
                 const first=parseDate(bill.date);
                 if(!first)continue;
                 const recurrence=bill.repeat||'monthly';
-                if(recurrence==='once') {push('b:'+bill.id,bill.desc,first,bill.val);continue;}
+                if(recurrence==='once') {if(billPaidInMonth(bill,asKey(first).slice(0,7)))continue;push('b:'+bill.id,bill.desc,first,bill.val);continue;}
                 const maxMonths=recurrence==='limited'?Math.max(1,Math.min(120,Number(bill.durationMonths)||1)):120;
                 for(let k=0;k<maxMonths;k++) {
                     const date=new Date(first.getFullYear(),first.getMonth()+k,1,12);
                     const last=new Date(date.getFullYear(),date.getMonth()+1,0).getDate();
                     date.setDate(Math.min(first.getDate(),last));
                     if(date>horizon)break;
+                    if(billPaidInMonth(bill,asKey(date).slice(0,7)))continue;
                     push('b:'+bill.id+':'+asKey(date),bill.desc,date,bill.val);
                 }
             }
@@ -2718,6 +2718,24 @@ def gerar_diagnostico_gemini(renda, contas, dividas, aportes):
             }];
         }
 
+        function billPaidInMonth(bill, month) {
+            if (Object.prototype.hasOwnProperty.call(bill.monthPayments || {}, month)) return !!bill.monthPayments[month];
+            return !!bill.paid && String(bill.date || '').slice(0,7) === month;
+        }
+        function billOccurrences(bill, month, overdue = false) {
+            const first = String(bill.date || '').slice(0,10);
+            if (!/^\d{4}-\d{2}-\d{2}$/.test(first)) return [];
+            const offset = (+month.slice(0,4)-+first.slice(0,4))*12 + (+month.slice(5,7)-+first.slice(5,7));
+            if (offset < 0) return [];
+            const items = [];
+            for (let i = overdue ? 0 : offset; i <= offset; i++) {
+                const date = addMonths(first,i);
+                if (!billOccursInMonth(bill,new Date(date+'T12:00:00'))) continue;
+                const paid = billPaidInMonth(bill,date.slice(0,7));
+                if (i === offset || !paid) items.push({...bill,date,paid});
+            }
+            return items;
+        }
         function billOccursInMonth(bill, monthDate) {
             const rawDate = String(bill.date || '').trim();
             let first;
@@ -2752,7 +2770,8 @@ def gerar_diagnostico_gemini(renda, contas, dividas, aportes):
             if (!table) return;
             const months = Number(document.getElementById('history-months')?.value || 12);
             const now = new Date();
-            const start = new Date(now.getFullYear(), now.getMonth(), 1);
+            const selectedStart = document.getElementById('history-start')?.value || currentInvestmentMonthKey(now);
+            const start = new Date(selectedStart + '-01T12:00:00');
             const currentKey = currentInvestmentMonthKey(now);
             const rows = [];
             const payoffPlan = state.aiPayoffPlan;
@@ -3186,7 +3205,7 @@ def gerar_diagnostico_gemini(renda, contas, dividas, aportes):
             const thisMonth = new Date();
             const monthlyBills = state.bills.filter(b => billOccursInMonth(b, thisMonth));
             const totalBills = monthlyBills.reduce((acc, b) => acc + billAmountForAnalysis(b), 0);
-            const pendingBills = monthlyBills.filter(b => !b.paid).reduce((acc, b) => acc + billAmountForAnalysis(b), 0);
+            const pendingBills = monthlyBills.filter(b => !billPaidInMonth(b,currentInvestmentMonthKey())).reduce((acc, b) => acc + billAmountForAnalysis(b), 0);
             const dashboardMonth = currentInvestmentMonthKey();
             const totalDebtsPay = (state.debts || []).reduce((sum, debt) =>
                 sum + debtInstallmentsForMonth(debt, dashboardMonth, dashboardMonth)
@@ -3279,7 +3298,7 @@ def gerar_diagnostico_gemini(renda, contas, dividas, aportes):
             const isUpcoming = date => date && date >= todayDay && date <= lastDay;
             const items = [];
 
-            (Array.isArray(state.bills) ? state.bills : []).forEach(bill => {
+            (Array.isArray(state.bills) ? state.bills : []).flatMap(b => [...new Set([currentInvestmentMonthKey(todayDay),currentInvestmentMonthKey(lastDay)])].flatMap(m => billOccurrences(b,m))).forEach(bill => {
                 if (bill.paid) return;
                 const date = parseDay(bill.date);
                 if (!isUpcoming(date)) return;
@@ -3375,12 +3394,22 @@ def gerar_diagnostico_gemini(renda, contas, dividas, aportes):
         function renderUnifiedPayables() {
             const target = document.getElementById('unified-payables-list');
             if (!target) return;
+            if (!document.getElementById('payables-month')) {
+                const controls = document.createElement('div');
+                controls.className = 'flex flex-wrap gap-3 items-center my-3 text-sm';
+                controls.innerHTML = '<label>Mês <input type="month" id="payables-month" class="bg-slate-950 text-white rounded p-2"></label><label><input type="checkbox" id="payables-history"> Histórico de contas pagas</label>';
+                target.before(controls);
+                controls.querySelector('input').value = currentInvestmentMonthKey();
+                controls.addEventListener('change', recalculate);
+            }
             target.replaceChildren();
             const entries = [];
             const safe = value => String(value ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
             const dateValue = value => /^\d{4}-\d{2}-\d{2}$/.test(value || '') ? value : '9999-12-31';
             const dateLabel = value => dateValue(value) === '9999-12-31' ? 'Sem vencimento' : value.split('-').reverse().join('/');
-            state.bills.forEach(b => {
+            const month = document.getElementById('payables-month')?.value || currentInvestmentMonthKey();
+            const history = document.getElementById('payables-history')?.checked || false;
+            state.bills.flatMap(b => billOccurrences(b,month,!history)).filter(b => b.paid === history).forEach(b => {
                 const due = dateValue(b.date);
                 const type = b.repeat === 'monthly' || b.recurring || b.isRecurring ? 'Conta fixa' : (Number(b.installments || b.totalInstallments || 0) > 1 ? 'Conta parcelada' : 'Conta única');
                 const installment = Number(b.installmentNumber || b.currentInstallment || 0);
@@ -3390,7 +3419,7 @@ def gerar_diagnostico_gemini(renda, contas, dividas, aportes):
                 card.innerHTML = '<div class="flex items-start justify-between gap-2"><div class="min-w-0"><div class="font-semibold text-sm text-white break-words">' + safe(b.desc) + '</div><div class="text-xs text-slate-400 mt-1">' + safe(type) + ' · ' + dateLabel(b.date) + (total > 1 ? ' · Parcela ' + (installment || 1) + '/' + total : '') + '</div><div class="text-sm text-emerald-300 mt-1">' + formatBRL(b.val) + '</div></div><details class="relative shrink-0"><summary class="cursor-pointer list-none rounded-lg border border-slate-700 px-3 py-2 text-slate-200" aria-label="Ações">⋮</summary><div class="absolute right-0 z-20 mt-1 min-w-32 rounded-lg border border-slate-600 bg-slate-800 p-1 shadow-xl"><button type="button" class="bill-edit block w-full rounded px-3 py-2 text-left text-xs hover:bg-slate-700">Editar</button><button type="button" class="bill-delete block w-full rounded px-3 py-2 text-left text-xs text-rose-300 hover:bg-slate-700">Excluir</button></div></details></div><div class="mt-2"><button type="button" class="bill-paid rounded-lg border px-3 py-1 text-xs ' + (b.paid ? 'text-emerald-300 border-emerald-700' : 'text-amber-300 border-amber-700') + '">' + (b.paid ? 'Paga' : 'Pendente') + '</button></div>';
                 card.querySelector('.bill-edit').addEventListener('click', () => editBill(b.id));
                 card.querySelector('.bill-delete').addEventListener('click', () => deleteBill(b.id));
-                card.querySelector('.bill-paid').addEventListener('click', () => toggleBillPaid(b.id));
+                card.querySelector('.bill-paid').addEventListener('click', () => toggleBillPaid(b.id,b.date.slice(0,7)));
                 entries.push({due, card, kind:'bill', item:b});
             });
             const debtCards = Array.from(document.querySelectorAll('#debts-list-container > div'));
@@ -3420,7 +3449,7 @@ def gerar_diagnostico_gemini(renda, contas, dividas, aportes):
             });
             // Uma fatura unica por cartao/mes, sem criar dividas duplicadas nos dados salvos.
             // Exibe vencidas pendentes, a fatura deste mes e a proxima futura pendente.
-            const now = currentInvestmentMonthKey();
+            const now = month;
             (state.creditCards || []).forEach(creditCard => {
                 const all = Object.entries(cardInvoices(creditCard))
                     .map(([invoiceKey, amount]) => ({
@@ -3432,7 +3461,7 @@ def gerar_diagnostico_gemini(renda, contas, dividas, aportes):
                 const current = all.filter(invoice =>
                     invoice.due.slice(0, 7) === now || (!invoice.paid && invoice.due.slice(0, 7) < now));
                 const future = all.find(invoice => !invoice.paid && invoice.due.slice(0,7) > now);
-                const shown = current.length ? current : (future ? [future] : []);
+                const shown = history ? all.filter(i => i.paid && i.due.slice(0,7) === month) : current.filter(i => !i.paid);
                 shown.forEach(invoice => {
                     const card = document.createElement('div');
                     card.className = 'rounded-xl border border-blue-800/60 bg-slate-950 p-3';
@@ -3641,10 +3670,14 @@ def gerar_diagnostico_gemini(renda, contas, dividas, aportes):
             modal.classList.remove('flex');
         }
 
-        function toggleBillPaid(id) {
+        function toggleBillPaid(id, month) {
             const bill = state.bills.find(b => b.id === id);
             if (bill) {
-                bill.paid = !bill.paid;
+                month ||= currentInvestmentMonthKey();
+                const paid = !billPaidInMonth(bill,month);
+                bill.monthPayments ||= {};
+                bill.monthPayments[month] = paid;
+                if (month === String(bill.date || '').slice(0,7)) bill.paid = paid;
                 showToast(`Status da conta "${bill.desc}" atualizado!`);
                 recalculate();
             }
@@ -4952,6 +4985,7 @@ def gerar_diagnostico_gemini(renda, contas, dividas, aportes):
             });
 
             document.getElementById('history-months').addEventListener('change', renderHistoryAnalysis);
+            document.getElementById('history-start').addEventListener('change', renderHistoryAnalysis);
 
             document.getElementById('btn-add-bill').addEventListener('click', () => openBillModal());
             document.getElementById('btn-close-modal-bill').addEventListener('click', closeBillModal);
