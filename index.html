@@ -4264,6 +4264,34 @@ def gerar_diagnostico_gemini(renda, contas, dividas, aportes):
             invCdiData={key,rates:best,latest:best.size?Math.max(...best.keys()):null,status:best.size?'ready':'error',source,checked:Date.now()};
             calculateInvestmentSchedule();
         }
+        function editInvestmentClosing(month, principal, gross, ir, iof) {
+            if(!validInvestmentMonth(month)||month>=currentInvestmentMonthKey())return;
+            const closings={...(state.investmentConfig.closings||{})};
+            const old=closings[month];
+            if(old && confirm('Remover o fechamento real de '+formatInvestmentMonth(month)+' e voltar à estimativa?')){
+                delete closings[month];
+            }else{
+                const ask=(label,value)=>{
+                    const raw=prompt(label,Number(value).toFixed(2).replace('.',','));
+                    if(raw===null)return null;
+                    const clean=raw.trim();
+                    if(!/^\d+(?:[.,]\d{1,2})?$/.test(clean))return NaN;
+                    return Math.round(Number(clean.replace(',','.'))*100)/100;
+                };
+                const g=ask('Saldo BRUTO no último dia de '+formatInvestmentMonth(month)+' (sem descontar impostos)',old?.gross??gross);
+                if(g===null)return;
+                const t=ask('IR estimado para resgate nessa mesma data',old?.ir??ir);
+                if(t===null)return;
+                const o=ask('IOF estimado para resgate nessa mesma data',old?.iof??iof);
+                if(o===null)return;
+                if(![g,t,o].every(Number.isFinite)||g<principal||t<0||o<0||t+o>g-principal+.005){
+                    showToast('Valores incompatíveis com os aportes. Confira o saldo bruto e os impostos da mesma data.');return;
+                }
+                closings[month]={gross:g,ir:t,iof:o,principal};
+            }
+            state.investmentConfig.closings=closings;
+            saveAppData();calculateInvestmentSchedule();
+        }
         function calculateInvestmentSchedule() {
             const initial = Math.max(0, parseFloat(document.getElementById('inv-initial').value) || 0);
             const monthly = Math.max(0, parseFloat(document.getElementById('inv-monthly').value) || 0);
@@ -4272,7 +4300,7 @@ def gerar_diagnostico_gemini(renda, contas, dividas, aportes):
             const monthsCount = Math.min(60, Math.max(1, parseInt(document.getElementById('inv-months').value, 10) || 8));
             const plannedDay = Math.min(31, Math.max(1, Math.trunc(Number(state.investmentConfig.plannedDay) || 1)));
             document.getElementById('inv-planned-day').value = plannedDay;
-            state.investmentConfig = { initial, monthly, cdiAnnual: cdi, ratePct, months: monthsCount, plannedDay, useIR: state.investmentConfig.useIR };
+            state.investmentConfig = { ...state.investmentConfig, initial, monthly, cdiAnnual: cdi, ratePct, months: monthsCount, plannedDay, useIR: state.investmentConfig.useIR };
             // Cada lote preserva sua data e principal; projeção diária em base 252.
             const dailyRate = Math.expm1(Math.log1p(cdi / 100) / 252) * ratePct / 100;
             const dayMs = 86400000;
@@ -4335,7 +4363,7 @@ def gerar_diagnostico_gemini(renda, contas, dividas, aportes):
                 const age=Math.max(0,Math.round((taxDate-l.effective)/dayMs));
                 // Se a solicitação ocorreu em dia não útil, a primeira data útil já pode render; não excluir esse dia duas vezes.
                 const firstBase=l.effective>l.date?l.effective-dayMs:l.effective;
-                const gain=l.amount*growth(firstBase,end,officialOnly);
+                const gain=Math.max(0,l.amount*growth(firstBase,end,officialOnly)+(l.adjustment&&end>=l.adjustment.date?l.adjustment.amount*(1+growth(l.adjustment.date,end,officialOnly)):0));
                 const iof=age<30 ? gain*(age===0?1:iofRates[age-1]/100):0;
                 const ir=(gain-iof)*taxRate(age);
                 v.principal+=l.amount;v.gain+=gain;v.ir+=ir;v.iof+=iof;
@@ -4363,13 +4391,26 @@ def gerar_diagnostico_gemini(renda, contas, dividas, aportes):
                 if(hasActual) records.forEach(e=>addLot(Number(e.amount),lotDate(e,monthKey)));
                 else addLot(aporte,dateAt(monthKey,Math.min(plannedDay,lastDay(monthKey))));
                 const end=dateAt(monthKey,lastDay(monthKey));
-                const v=valuation(end);
+                let v=valuation(end);
+                const closing=state.investmentConfig.closings?.[monthKey];
+                const real=monthKey<currentMonth && closing && Number.isFinite(closing.gross) && Number.isFinite(closing.ir) && Number.isFinite(closing.iof) && Math.abs(closing.principal-v.principal)<.005 && v.principal>0 && closing.gross>=v.principal && closing.ir>=0 && closing.iof>=0 && closing.ir+closing.iof<=closing.gross-v.principal+.005;
+                if(real){
+                    const targetGain=closing.gross-v.principal;
+                    for(const l of lots){
+                        const base=l.effective>l.date?l.effective-dayMs:l.effective;
+                        const modelGain=l.amount*growth(base,end);
+                        const previousGain=Math.max(0,modelGain+(l.adjustment?l.adjustment.amount*(1+growth(l.adjustment.date,end)):0));
+                        const allocated=targetGain*(v.gain>0?previousGain/v.gain:l.amount/v.principal);
+                        l.adjustment={date:end,amount:allocated-modelGain};
+                    }
+                    v={principal:v.principal,gain:targetGain,ir:closing.ir,iof:closing.iof};
+                }
                 totalInvested=v.principal;
                 totalInterest=v.gain;
                 const monthInterest=totalInterest-previousInterest;
                 currentBalance=totalInvested+totalInterest;
-                estIrTotal=state.investmentConfig.useIR?v.ir:0;
-                estIofTotal=state.investmentConfig.useIR?v.iof:0;
+                estIrTotal=(real||state.investmentConfig.useIR)?v.ir:0;
+                estIofTotal=(real||state.investmentConfig.useIR)?v.iof:0;
                 const netBalance=currentBalance-estIrTotal-estIofTotal;
                 const irRate=v.gain-v.iof>0?v.ir/(v.gain-v.iof):0;
                 const current=isCurrent?valuation(cutoff,false,todayUTC):null;
@@ -4379,7 +4420,7 @@ def gerar_diagnostico_gemini(renda, contas, dividas, aportes):
                 if(current){
                     const ir=state.investmentConfig.useIR?current.ir:0,iof=state.investmentConfig.useIR?current.iof:0;
                     document.getElementById('inv-current-summary').textContent=
-                        'Rendimento estimado até '+invIso(cutoff).split('-').reverse().join('/')+': '+formatBRL(current.gain)+'\nCom CDI oficial: '+(confirmed?formatBRL(confirmed.gain):'indisponível')+' | Provisório: '+formatBRL(provisional)+'\nIR: '+formatBRL(ir)+' | IOF: '+formatBRL(iof)+'\nSaldo bruto: '+formatBRL(current.principal+current.gain)+' | Saldo líquido: '+formatBRL(current.principal+current.gain-ir-iof);
+                        'Rendimento estimado até '+invIso(cutoff).split('-').reverse().join('/')+': '+formatBRL(current.gain)+'\nCom CDI oficial (e ajustes de fechamento, se houver): '+(confirmed?formatBRL(confirmed.gain):'indisponível')+' | Provisório: '+formatBRL(provisional)+'\nIR: '+formatBRL(ir)+' | IOF: '+formatBRL(iof)+'\nSaldo bruto: '+formatBRL(current.principal+current.gain)+' | Saldo líquido: '+formatBRL(current.principal+current.gain-ir-iof);
                 }
                 chartLabels.push(monthLabel);
                 chartInvestedData.push(totalInvested);
@@ -4390,9 +4431,17 @@ def gerar_diagnostico_gemini(renda, contas, dividas, aportes):
                     '<td class="py-3 px-4">' + formatBRL(startBalance - aporte) + '</td>' +
                     '<td class="py-3 px-4 text-emerald-400 font-medium">+' + formatBRL(aporte) + '<span class="block text-[10px] text-slate-500">' + (hasActual ? 'Realizado' : (isFuture ? 'Planejado' : 'Sem registro')) + '</span></td>' +
                     '<td class="py-3 px-4 text-cyan-400 font-semibold">+' + formatBRL(monthInterest) + (isCurrent ? '<span class="block text-[10px] text-slate-400">Até último dia útil (est.): '+formatBRL(accrued)+'</span>' : '') + '</td>' +
-                    '<td class="py-3 px-4"><span class="bg-slate-800 text-slate-400 px-2 py-0.5 rounded text-[11px]">' + (state.investmentConfig.useIR ? (irRate * 100).toFixed(1) + '% efetiva' : 'OFF') + '</span></td>' +
+                    '<td class="py-3 px-4"><span class="bg-slate-800 text-slate-400 px-2 py-0.5 rounded text-[11px]">' + ((real||state.investmentConfig.useIR) ? (irRate * 100).toFixed(1) + '% efetiva' : 'OFF') + '</span></td>' +
                     '<td class="py-3 px-4 font-bold text-white">' + formatBRL(currentBalance) + '</td>' +
                     '<td class="py-3 px-4 text-right font-bold text-emerald-400">' + formatBRL(netBalance) + '</td>';
+                if(monthKey<currentMonth){
+                    const btn=document.createElement('button');
+                    btn.type='button';btn.className='block mt-2 text-xs text-sky-300 underline text-left';
+                    btn.textContent=real?'Fechamento real · editar':closing?'Fechamento desatualizado · revisar':'Informar fechamento real';
+                    btn.addEventListener('click',()=>editInvestmentClosing(monthKey,v.principal,currentBalanceForRow,v.ir,v.iof));
+                    const currentBalanceForRow=currentBalance;
+                    tr.firstElementChild.appendChild(btn);
+                }
                 tbody.appendChild(tr);
             }
 
