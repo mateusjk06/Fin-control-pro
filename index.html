@@ -3211,6 +3211,7 @@ def gerar_diagnostico_gemini(renda, contas, dividas, aportes):
             const monthlyBills = state.bills.filter(b => billOccursInMonth(b, thisMonth));
             const totalBills = monthlyBills.reduce((acc, b) => acc + billAmountForAnalysis(b), 0);
             const pendingBills = monthlyBills.filter(b => !billPaidInMonth(b,currentInvestmentMonthKey())).reduce((acc, b) => acc + billAmountForAnalysis(b), 0);
+            const overdueBills = state.bills.flatMap(b=>billOccurrences(b,currentInvestmentMonthKey(),true)).filter(b=>!b.paid && b.date.slice(0,7)<currentInvestmentMonthKey()).reduce((sum,b)=>sum+billAmountForAnalysis(b),0);
             const dashboardMonth = currentInvestmentMonthKey();
             const totalDebtsPay = (state.debts || []).reduce((sum, debt) =>
                 sum + debtInstallmentsForMonth(debt, dashboardMonth, dashboardMonth)
@@ -3245,7 +3246,12 @@ def gerar_diagnostico_gemini(renda, contas, dividas, aportes):
             refreshCurrentIncomeBreakdown();
 
             document.getElementById('card-bills-total').innerText = formatBRL(totalBills);
-            document.getElementById('card-bills-pending').innerText = `${formatBRL(pendingBills)} pendentes este mês`;
+            const billTotalEl=document.getElementById('card-bills-total');
+            let breakdown=document.getElementById('dashboard-bills-breakdown');
+            if(!breakdown){breakdown=document.createElement('details');breakdown.id='dashboard-bills-breakdown';breakdown.className='text-xs text-slate-400 mt-2';billTotalEl.after(breakdown);}
+            breakdown.replaceChildren(); const heading=document.createElement('summary');heading.className='cursor-pointer';heading.textContent='Ver composição das contas';breakdown.append(heading);
+            monthlyBills.forEach(b=>{const line=document.createElement('div');line.className='py-1';line.textContent=(b.desc||'Conta')+' · '+formatBRL(billAmountForAnalysis(b))+' · '+(billPaidInMonth(b,currentInvestmentMonthKey())?'Paga':'Pendente');breakdown.append(line);});
+            document.getElementById('card-bills-pending').innerText = `${formatBRL(pendingBills)} pendentes este mês · ${formatBRL(overdueBills)} de meses anteriores`;
 
             document.getElementById('card-debts-total').innerText = formatBRL(totalDebtsPay);
             document.getElementById('card-debts-balance').innerText = `Saldo devedor total: ${formatBRL(totalDebtBalance)}`;
