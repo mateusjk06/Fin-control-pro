@@ -786,11 +786,11 @@
             <div class="bg-slate-900 border border-slate-800 rounded-xl p-5 grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-4">
                 <div>
                     <label class="block text-xs font-medium text-slate-400 mb-1">Aporte Inicial (R$)</label>
-                    <input id="inv-initial" type="number" value="3000" class="w-full bg-slate-950 border border-slate-800 rounded-lg px-3 py-2 text-xs text-white focus:border-emerald-500 focus:outline-none">
+                    <input id="inv-initial" type="number" min="0" value="0" class="w-full bg-slate-950 border border-slate-800 rounded-lg px-3 py-2 text-xs text-white focus:border-emerald-500 focus:outline-none">
                 </div>
                 <div>
                     <label class="block text-xs font-medium text-slate-400 mb-1">Aporte Mensal (R$)</label>
-                    <input id="inv-monthly" type="number" value="1000" class="w-full bg-slate-950 border border-slate-800 rounded-lg px-3 py-2 text-xs text-white focus:border-emerald-500 focus:outline-none">
+                    <input id="inv-monthly" type="number" min="0" value="0" class="w-full bg-slate-950 border border-slate-800 rounded-lg px-3 py-2 text-xs text-white focus:border-emerald-500 focus:outline-none">
                 </div>
                 <div>
                     <label class="block text-xs font-medium text-slate-400 mb-1">CDI Anual (%)</label>
@@ -1789,8 +1789,8 @@ def gerar_diagnostico_gemini(renda, contas, dividas, aportes):
             monthlyAmortizations: {},
             appliedAmortizations: {},
             investmentConfig: {
-                initial: 3000.0,
-                monthly: 1000.0,
+                initial: 0,
+                monthly: 0,
                 cdiAnnual: 13.6,
                 ratePct: 120,
                 months: 8,
@@ -2329,9 +2329,14 @@ def gerar_diagnostico_gemini(renda, contas, dividas, aportes):
                 state.investmentConfig = { ...state.investmentConfig, ...saved.investmentConfig };
             }
             // O plano Gemini salvo é a fonte da meta mensal, não o valor padrão do formulário.
-            if (state.aiPayoffPlan && Number.isFinite(Number(state.aiPayoffPlan.monthlyInvestment))) {
+            if (saved.investmentConfig?.monthly == null && state.aiPayoffPlan && Number.isFinite(Number(state.aiPayoffPlan.monthlyInvestment))) {
                 state.investmentConfig.monthly = Math.max(0, Number(state.aiPayoffPlan.monthlyInvestment));
             }
+            for (const [id,key] of [['inv-initial','initial'],['inv-monthly','monthly'],['inv-cdi','cdiAnnual'],['inv-rate-pct','ratePct'],['inv-months','months']]) {
+                const field=document.getElementById(id);
+                if(field) field.value=state.investmentConfig[key] ?? 0;
+            }
+            if(state.aiPayoffPlan) state.aiPayoffPlan.monthlyInvestment=state.investmentConfig.monthly;
         }
 
         function resetStateForNewUser() {
