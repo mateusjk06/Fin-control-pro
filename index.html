@@ -775,6 +775,11 @@
 
             <section class="rounded-xl border border-slate-700 bg-slate-900 p-4 space-y-3" aria-labelledby="inv-live-title">
                 <h3 id="inv-live-title" class="text-base font-bold text-white">Saldo atualizado dos investimentos</h3>
+                <div class="rounded-lg border border-slate-700 bg-slate-950/60 p-3 space-y-1">
+                    <p class="text-xs font-semibold text-slate-300">Última taxa oficial do CDI (Banco Central)</p>
+                    <p id="inv-latest-cdi" class="text-base font-bold text-emerald-400" aria-live="polite">Consultando...</p>
+                    <p id="inv-latest-cdi-detail" class="text-xs text-slate-400"></p>
+                </div>
                 <p id="inv-current-summary" class="text-sm text-slate-300 whitespace-pre-line" aria-live="polite"></p>
                 <p id="inv-bank-summary" class="text-sm text-emerald-300 whitespace-pre-line"></p>
                 <div class="flex flex-wrap gap-2">
@@ -4393,6 +4398,16 @@ def gerar_diagnostico_gemini(renda, contas, dividas, aportes):
             const cutoff=official?Math.max(invCdiData.latest,estimatedCutoff):estimatedCutoff;
             const confirmedCutoff=official?invCdiData.latest:null;
             const pending=confirmedCutoff===null||cutoff>confirmedCutoff;
+            const latestCdiRate=official?invCdiData.rates.get(confirmedCutoff):null;
+            const cdiPercent=n=>n.toLocaleString('pt-BR',{minimumFractionDigits:4,maximumFractionDigits:8})+'%';
+            const cdiDate=t=>invIso(t).split('-').reverse().join('/');
+            document.getElementById('inv-latest-cdi').textContent=Number.isFinite(latestCdiRate)
+                ? cdiDate(confirmedCutoff)+' — '+cdiPercent(latestCdiRate*100)+' ao dia'
+                : (invCdiData.status==='loading'?'Consultando taxa oficial...':'Taxa oficial indisponível');
+            document.getElementById('inv-latest-cdi-detail').textContent=
+                (Number.isFinite(latestCdiRate)?'Fonte: BCB / SGS 12 ('+invCdiData.source+'). Taxa do investimento nesse dia: '+cdiPercent(latestCdiRate*ratePct)+' ('+ratePct+'% do CDI). ':'')
+                +'Cálculo acumulado até '+cdiDate(cutoff)+'. '
+                +(pending?'Dias úteis sem publicação: estimados pela taxa anual configurada, até confirmação oficial.':'Cada dia com taxa publicada utiliza seu próprio CDI.');
             let missingHistorical=false;
             for(let t=dateAt(firstMonth,1);t<=cutoff;t+=dayMs)if(invBusinessDay(t)&&!invCdiData.rates.has(t)){missingHistorical=true;break;}
             document.getElementById('inv-cdi-status').textContent=official
