@@ -877,7 +877,7 @@
                                 <th class="py-3 px-4">Saldo Inicial</th>
                                 <th class="py-3 px-4">Aporte</th>
                                 <th class="py-3 px-4">Rendimento Mês</th>
-                                <th class="py-3 px-4">Alíquota IR</th>
+                                <th class="py-3 px-4">IR / IOF</th>
                                 <th class="py-3 px-4">Saldo Bruto</th>
                                 <th class="py-3 px-4 text-right">Saldo Líquido Est.</th>
                             </tr>
@@ -4280,14 +4280,15 @@ def gerar_diagnostico_gemini(renda, contas, dividas, aportes):
                 };
                 const g=ask('Saldo BRUTO no último dia de '+formatInvestmentMonth(month)+' (sem descontar impostos)',old?.gross??gross);
                 if(g===null)return;
-                const t=ask('IR estimado para resgate nessa mesma data',old?.ir??ir);
+                const t=ask('IR para resgate nessa mesma data (mantenha a sugestão se não souber o valor real)',old?.ir??ir);
                 if(t===null)return;
-                const o=ask('IOF estimado para resgate nessa mesma data',old?.iof??iof);
+                const o=ask('IOF para resgate nessa mesma data (mantenha a sugestão se não souber o valor real)',old?.iof??iof);
                 if(o===null)return;
                 if(![g,t,o].every(Number.isFinite)||g<principal||t<0||o<0||t+o>g-principal+.005){
                     showToast('Valores incompatíveis com os aportes. Confira o saldo bruto e os impostos da mesma data.');return;
                 }
-                closings[month]={gross:g,ir:t,iof:o,principal};
+                const taxesConfirmed=confirm('O IR e o IOF informados são valores confirmados pelo banco na data do fechamento?\n\nOK = confirmados pelo banco. Cancelar = estimados (mantém os valores informados).');
+                closings[month]={gross:g,ir:t,iof:o,principal,taxesConfirmed};
             }
             state.investmentConfig.closings=closings;
             saveAppData();calculateInvestmentSchedule();
@@ -4413,6 +4414,7 @@ def gerar_diagnostico_gemini(renda, contas, dividas, aportes):
                 estIofTotal=(real||state.investmentConfig.useIR)?v.iof:0;
                 const netBalance=currentBalance-estIrTotal-estIofTotal;
                 const irRate=v.gain-v.iof>0?v.ir/(v.gain-v.iof):0;
+                const taxLabel=real&&closing.taxesConfirmed===true?'Confirmado pelo banco':'Impostos estimados';
                 const current=isCurrent?valuation(cutoff,false,todayUTC):null;
                 const confirmed=isCurrent&&official?valuation(confirmedCutoff,true,todayUTC):null;
                 const provisional=current?Math.max(0,current.gain-(confirmed?confirmed.gain:0)):0;
@@ -4431,13 +4433,13 @@ def gerar_diagnostico_gemini(renda, contas, dividas, aportes):
                     '<td class="py-3 px-4">' + formatBRL(startBalance - aporte) + '</td>' +
                     '<td class="py-3 px-4 text-emerald-400 font-medium">+' + formatBRL(aporte) + '<span class="block text-[10px] text-slate-500">' + (hasActual ? 'Realizado' : (isFuture ? 'Planejado' : 'Sem registro')) + '</span></td>' +
                     '<td class="py-3 px-4 text-cyan-400 font-semibold">+' + formatBRL(monthInterest) + (isCurrent ? '<span class="block text-[10px] text-slate-400">Até último dia útil (est.): '+formatBRL(accrued)+'</span>' : '') + '</td>' +
-                    '<td class="py-3 px-4"><span class="bg-slate-800 text-slate-400 px-2 py-0.5 rounded text-[11px]">' + ((real||state.investmentConfig.useIR) ? (irRate * 100).toFixed(1) + '% efetiva' : 'OFF') + '</span></td>' +
+                    '<td class="py-3 px-4"><span class="bg-slate-800 text-slate-400 px-2 py-0.5 rounded text-[11px]">' + ((real||state.investmentConfig.useIR) ? (irRate * 100).toFixed(1) + '% efetiva' : 'OFF') + '</span><span class="block text-[10px] text-slate-400">' + ((real||state.investmentConfig.useIR)?'IR: '+formatBRL(estIrTotal)+' | IOF: '+formatBRL(estIofTotal)+'<br>'+taxLabel:'Impostos desativados') + '</span></td>' +
                     '<td class="py-3 px-4 font-bold text-white">' + formatBRL(currentBalance) + '</td>' +
-                    '<td class="py-3 px-4 text-right font-bold text-emerald-400">' + formatBRL(netBalance) + '</td>';
+                    '<td class="py-3 px-4 text-right font-bold text-emerald-400">' + formatBRL(netBalance) + '<span class="block text-[10px] text-slate-400">' + (real&&closing.taxesConfirmed===true?'Confirmado':(real||state.investmentConfig.useIR)?'Estimado':'Sem impostos') + '</span></td>';
                 if(monthKey<currentMonth){
                     const btn=document.createElement('button');
                     btn.type='button';btn.className='block mt-2 text-xs text-sky-300 underline text-left';
-                    btn.textContent=real?'Fechamento real · editar':closing?'Fechamento desatualizado · revisar':'Informar fechamento real';
+                    btn.textContent=real?'Saldo bruto confirmado · editar':closing?'Fechamento desatualizado · revisar':'Informar fechamento real';
                     btn.addEventListener('click',()=>editInvestmentClosing(monthKey,v.principal,currentBalanceForRow,v.ir,v.iof));
                     const currentBalanceForRow=currentBalance;
                     tr.firstElementChild.appendChild(btn);
