@@ -4280,14 +4280,14 @@ def gerar_diagnostico_gemini(renda, contas, dividas, aportes):
                 };
                 const g=ask('Saldo BRUTO no último dia de '+formatInvestmentMonth(month)+' (sem descontar impostos)',old?.gross??gross);
                 if(g===null)return;
-                const t=ask('IR para resgate nessa mesma data (mantenha a sugestão se não souber o valor real)',old?.ir??ir);
+                const t=ask('IR para resgate nessa mesma data (mantenha a sugestão se não souber o valor real)',old?.taxesConfirmed===true?old.ir:ir);
                 if(t===null)return;
-                const o=ask('IOF para resgate nessa mesma data (mantenha a sugestão se não souber o valor real)',old?.iof??iof);
+                const o=ask('IOF para resgate nessa mesma data (mantenha a sugestão se não souber o valor real)',old?.taxesConfirmed===true?old.iof:iof);
                 if(o===null)return;
                 if(![g,t,o].every(Number.isFinite)||g<principal||t<0||o<0||t+o>g-principal+.005){
                     showToast('Valores incompatíveis com os aportes. Confira o saldo bruto e os impostos da mesma data.');return;
                 }
-                const taxesConfirmed=confirm('O IR e o IOF informados são valores confirmados pelo banco na data do fechamento?\n\nOK = confirmados pelo banco. Cancelar = estimados (mantém os valores informados).');
+                const taxesConfirmed=confirm('O IR e o IOF informados são valores confirmados pelo banco na data do fechamento?\n\nOK = confirmados pelo banco. Cancelar = estimados (recalculados automaticamente sobre o saldo bruto informado).');
                 closings[month]={gross:g,ir:t,iof:o,principal,taxesConfirmed};
             }
             state.investmentConfig.closings=closings;
@@ -4404,7 +4404,8 @@ def gerar_diagnostico_gemini(renda, contas, dividas, aportes):
                         const allocated=targetGain*(v.gain>0?previousGain/v.gain:l.amount/v.principal);
                         l.adjustment={date:end,amount:allocated-modelGain};
                     }
-                    v={principal:v.principal,gain:targetGain,ir:closing.ir,iof:closing.iof};
+                    const recalculated=valuation(end);
+                    v={principal:v.principal,gain:targetGain,ir:closing.taxesConfirmed===true?closing.ir:recalculated.ir,iof:closing.taxesConfirmed===true?closing.iof:recalculated.iof};
                 }
                 totalInvested=v.principal;
                 totalInterest=v.gain;
