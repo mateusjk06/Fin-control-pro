@@ -2679,6 +2679,65 @@ def gerar_diagnostico_gemini(renda, contas, dividas, aportes):
             return new Intl.NumberFormat(locale, {style:'currency',currency:state.currency || 'BRL'}).format(Number(val) || 0);
         }
 
+
+        // Monetary inputs retain canonical numeric values for all existing calculations.
+        function fcMoneyDisplay(n) { return n===''?'':formatBRL(Number(n)); }
+        function fcMoneyBind(visible, read, write, signed=false) {
+            visible.inputMode='numeric';
+            visible.addEventListener('input',()=>{
+                const raw=visible.value, digits=raw.replace(/\D/g,'').slice(0,14);
+                const n=digits?(signed&&raw.includes('-')?-1:1)*Number(digits)/100:'';
+                write(n); visible.value=fcMoneyDisplay(n);
+            });
+            visible.addEventListener('focus',()=>visible.select());
+            visible.value=fcMoneyDisplay(read());
+        }
+        function fcInstallMoneyFields(){
+            const ids=['card-limit','purchase-amount','hist-amort-amount','inv-initial','inv-monthly','inv-record-amount','inp-bill-val','debt-total','debt-installment','inp-new-income','inp-income-adjust','inp-extra-income-amount'];
+            for(const id of ids){
+                const original=document.getElementById(id); if(!original||original.dataset.fcMoney)continue;
+                original.dataset.fcMoney='1';
+                const visible=document.createElement('input'); visible.type='text';visible.id=id+'-display';visible.className=original.className;visible.placeholder='0,00';visible.autocomplete='off';
+                visible.setAttribute('aria-label',original.labels?.[0]?.textContent?.trim()||original.placeholder||id);
+                original.after(visible);original.style.display='none'; original.tabIndex=-1;
+                for(const label of original.labels||[])if(label.htmlFor===id)label.htmlFor=visible.id;
+                const sync=()=>{visible.value=fcMoneyDisplay(original.value);visible.disabled=original.disabled;visible.readOnly=original.readOnly;};
+                const desc=Object.getOwnPropertyDescriptor(HTMLInputElement.prototype,'value');
+                Object.defineProperty(original,'value',{configurable:true,get(){return desc.get.call(this)},set(v){desc.set.call(this,v);sync()}});
+                fcMoneyBind(visible,()=>original.value,n=>{original.value=n;original.dispatchEvent(new Event('input',{bubbles:true}));});
+                visible.addEventListener('change',()=>original.dispatchEvent(new Event('change',{bubbles:true})));
+                if(original.form){
+                    original.form.addEventListener('reset',()=>queueMicrotask(sync));
+                    original.addEventListener('invalid',e=>{e.preventDefault();visible.focus();showToast('Confira o valor informado.');});
+                }
+                new MutationObserver(sync).observe(original,{attributes:true,attributeFilter:['disabled','readonly','value']});
+            }
+        }
+        function fcForm(title,fields,{preview,change}={}){
+            return new Promise(resolve=>{
+                const d=document.createElement('dialog');d.className='bg-slate-900 text-white border border-slate-700 rounded-2xl p-5 w-[94%] max-w-md max-h-[85dvh] overflow-y-auto shadow-2xl backdrop:bg-black/70';
+                const f=document.createElement('form');f.className='space-y-4';d.append(f);
+                const h=document.createElement('h2');h.className='text-lg font-bold text-emerald-400';h.textContent=title;f.append(h);
+                const values={},controls={};
+                const update=()=>{if(preview)summary.textContent=preview(values)||'';};
+                const summary=document.createElement('p');summary.className='text-sm text-emerald-300 whitespace-pre-line';
+                for(const field of fields){
+                    const label=document.createElement('label');label.className='block text-sm text-slate-300';label.textContent=field.label;
+                    const input=document.createElement('input');input.className='mt-1 w-full bg-slate-950 border border-slate-700 rounded-xl p-3 text-white text-base';input.type=field.type==='money'?'text':field.type||'text';input.autocomplete='off';input.required=field.required!==false;values[field.key]=field.value??'';controls[field.key]=input;
+                    if(field.type==='money')fcMoneyBind(input,()=>values[field.key],n=>{values[field.key]=n;update()},field.signed);
+                    else{input.value=values[field.key];input.addEventListener('input',()=>{values[field.key]=input.value;if(change)change(field.key,values,(key,val)=>{values[key]=val;controls[key].value=fields.find(x=>x.key===key)?.type==='money'?fcMoneyDisplay(val):val;});update();});}
+                    if(field.max)input.max=field.max;if(field.min)input.min=field.min;
+                    label.append(input);f.append(label);
+                }
+                if(preview)f.append(summary);update();
+                const row=document.createElement('div');row.className='flex gap-3';
+                const cancel=document.createElement('button');cancel.type='button';cancel.className='flex-1 rounded-xl border border-slate-600 p-3';cancel.textContent='Cancelar';cancel.onclick=()=>d.close();
+                const save=document.createElement('button');save.type='submit';save.className='flex-1 rounded-xl bg-emerald-600 p-3 font-bold';save.textContent='Salvar';row.append(cancel,save);f.append(row);
+                let result=null;f.addEventListener('submit',e=>{e.preventDefault();if(fields.some(x=>x.required!==false&&values[x.key]===''))return;result={...values};d.close();});
+                d.addEventListener('close',()=>{d.remove();resolve(result)},{once:true});document.body.append(d);d.showModal();
+            });
+        }
+
         function addMonths(dateString, count) {
             const d = new Date(dateString + 'T12:00:00');
             const day = d.getDate();
@@ -4320,23 +4379,19 @@ def gerar_diagnostico_gemini(renda, contas, dividas, aportes):
             const principalAt=date=>state.investmentEntries.reduce((sum,e)=>sum+((e.date||e.month+'-31')<=date&&Number.isFinite(Number(e.amount))&&Number(e.amount)>=0?Number(e.amount):0),0);
             box.textContent=valid?'Último saldo informado do banco — '+stored.date.split('-').reverse().join('/')+(stored.date===invIso(todayUTC)?' (hoje)':' (registro anterior)')+'\nTotal aplicado: '+formatBRL(stored.principal)+'\nRendimento acumulado: '+formatBRL(stored.gross-stored.principal)+'\nSaldo bruto: '+formatBRL(stored.gross)+'\nIR: '+formatBRL(stored.ir)+' | IOF: '+formatBRL(stored.iof)+'\nSaldo líquido: '+formatBRL(stored.gross-stored.ir-stored.iof)+(Math.abs(principalAt(stored.date)-stored.principal)>.005?'\nAtenção: aportes registrados divergem do valor aplicado informado.':''):'Nenhum saldo real do banco informado.';
             clear.classList.toggle('hidden',!valid);
-            edit.onclick=()=>{
-                const date=prompt('Data dos valores do banco (AAAA-MM-DD)',invIso(todayUTC));
-                if(date===null)return;
+            edit.onclick=async()=>{
+                const date0=invIso(todayUTC), same=valid&&stored.date===date0;
+                const result=await fcForm('Informar saldo real do banco',[
+                    {key:'date',label:'Data de referência',type:'date',value:date0,max:date0},
+                    {key:'principal',label:'Total aplicado',type:'money',value:same?stored.principal:principalAt(date0)},
+                    {key:'gross',label:'Saldo bruto',type:'money',value:same?stored.gross:''},
+                    {key:'ir',label:'Imposto de renda (IR)',type:'money',value:same?stored.ir:''},
+                    {key:'iof',label:'IOF',type:'money',value:same?stored.iof:''}
+                ],{change:(key,v,set)=>{if(key==='date'){const s=valid&&stored.date===v.date;set('principal',s?stored.principal:principalAt(v.date));set('gross',s?stored.gross:'');set('ir',s?stored.ir:'');set('iof',s?stored.iof:'');}},preview:v=>v.gross===''?'': 'Rendimento: '+formatBRL(v.gross-v.principal)+'\nSaldo líquido: '+formatBRL(v.gross-v.ir-v.iof)});
+                if(!result)return;
+                const {date,principal,gross,ir,iof}=result;
                 const parsed=Date.parse(date+'T00:00:00Z');
-                if(!/^\d{4}-\d{2}-\d{2}$/.test(date)||!Number.isFinite(parsed)||invIso(parsed)!==date||parsed>todayUTC){showToast('Data inválida ou futura.');return;}
-                const ask=(label,value)=>{
-                    const raw=prompt(label,value===undefined?'':Number(value).toFixed(2).replace('.',','));
-                    if(raw===null)return null;
-                    const clean=raw.trim();
-                    if(!/^\d+(?:[.,]\d{1,2})?$/.test(clean))return NaN;
-                    return Math.round(Number(clean.replace(',','.'))*100)/100;
-                };
-                const same=valid&&stored.date===date;
-                const principal=ask('Total aplicado no banco, sem rendimentos',same?stored.principal:principalAt(date));if(principal===null)return;
-                const gross=ask('Saldo bruto do banco nessa data',same?stored.gross:undefined);if(gross===null)return;
-                const ir=ask('IR informado pelo banco nessa data',same?stored.ir:undefined);if(ir===null)return;
-                const iof=ask('IOF informado pelo banco nessa data',same?stored.iof:undefined);if(iof===null)return;
+                if(!Number.isFinite(parsed)||invIso(parsed)!==date||parsed>todayUTC){showToast('Data inválida ou futura.');return;}
                 if(![principal,gross,ir,iof].every(Number.isFinite)||gross<principal||ir+iof>gross-principal+.005){showToast('Valores incompatíveis. Confira os dados do banco.');return;}
                 state.investmentConfig.bankSnapshot={date,principal,gross,ir,iof};
                 saveAppData();calculateInvestmentSchedule();
@@ -5367,7 +5422,7 @@ def gerar_diagnostico_gemini(renda, contas, dividas, aportes):
             for (const [name, initialize] of [
                 ['cartões', initCreditCards], ['abas', initTabs], ['gráficos', initBudgetChart],
                 ['investimentos', initInvestChart], ['histórico', initHistoryChart],
-                ['amortização', initAmortizationTracking], ['formulários', initModals],
+                ['amortização', initAmortizationTracking], ['formulários', initModals], ['campos monetários', fcInstallMoneyFields],
                 ['Alexa', initAlexaSimulator], ['Gemini', initGeminiSimulator]
             ]) {
                 try { initialize(); } catch (error) { console.error('Erro ao iniciar ' + name, error); }
