@@ -773,6 +773,16 @@
                 </div>
             </div>
 
+            <section class="rounded-xl border border-slate-700 bg-slate-900 p-4 space-y-3" aria-labelledby="inv-live-title">
+                <h3 id="inv-live-title" class="text-base font-bold text-white">Saldo atualizado dos investimentos</h3>
+                <p id="inv-current-summary" class="text-sm text-slate-300 whitespace-pre-line" aria-live="polite"></p>
+                <p id="inv-bank-summary" class="text-sm text-emerald-300 whitespace-pre-line"></p>
+                <div class="flex flex-wrap gap-2">
+                    <button type="button" id="inv-bank-edit" class="rounded-lg bg-emerald-700 px-3 py-2 text-xs font-semibold text-white">Informar saldo real do banco</button>
+                    <button type="button" id="inv-bank-clear" class="hidden rounded-lg border border-slate-600 px-3 py-2 text-xs text-slate-300">Remover registro</button>
+                </div>
+                <p class="text-xs text-slate-400">Registro manual para conferência, sem alterar aportes, fechamentos ou projeções. Valores automáticos são estimados até a data indicada.</p>
+            </section>
             <!-- Simulação recolhível: não altera nem apaga aportes reais -->
             <details id="investment-simulation-folder" class="group rounded-xl border border-slate-700 bg-slate-900/60">
                 <summary class="flex cursor-pointer list-none items-center gap-3 rounded-xl p-4 text-sm font-semibold text-white hover:bg-slate-800/60 focus-visible:outline focus-visible:outline-2 focus-visible:outline-emerald-400">
@@ -809,7 +819,6 @@
             <div class="px-2"><label for="inv-planned-day" class="block text-xs text-slate-400 mb-1">Dia dos aportes planejados</label><input id="inv-planned-day" type="number" min="1" max="31" value="1" class="w-24 bg-slate-950 border border-slate-800 rounded-lg px-3 py-2 text-xs text-white"></div>
             <p class="text-xs text-slate-400">CDI diário oficial até a última taxa publicada; projeções com a taxa anual configurada. Aportes em dias não úteis: efetivação estimada no próximo dia útil. Registros sem data: fim do mês. IR e IOF estimados por aporte.</p>
             <p id="inv-cdi-status" class="text-xs text-slate-400" aria-live="polite"></p>
-            <p id="inv-current-summary" class="text-xs text-slate-300 whitespace-pre-line"></p>
             <p id="currency-investment-note" class="hidden rounded-lg border border-amber-600/40 bg-amber-950/20 px-4 py-3 text-xs text-amber-200"></p>
             <!-- Summary KPI Box -->
             <div class="grid grid-cols-1 sm:grid-cols-4 gap-4">
@@ -4298,6 +4307,41 @@ def gerar_diagnostico_gemini(renda, contas, dividas, aportes):
             state.investmentConfig.closings=closings;
             saveAppData();calculateInvestmentSchedule();
         }
+        function renderInvestmentBankSnapshot(todayUTC) {
+            const cfg=state.investmentConfig;
+            const stored=cfg.bankSnapshot;
+            const box=document.getElementById('inv-bank-summary'), edit=document.getElementById('inv-bank-edit'), clear=document.getElementById('inv-bank-clear');
+            const valid=stored && /^\d{4}-\d{2}-\d{2}$/.test(stored.date) && [stored.principal,stored.gross,stored.ir,stored.iof].every(Number.isFinite) && stored.principal>=0 && stored.gross>=stored.principal && stored.ir>=0 && stored.iof>=0 && stored.ir+stored.iof<=stored.gross-stored.principal+.005;
+            const principalAt=date=>state.investmentEntries.reduce((sum,e)=>sum+((e.date||e.month+'-31')<=date&&Number.isFinite(Number(e.amount))&&Number(e.amount)>=0?Number(e.amount):0),0);
+            box.textContent=valid?'Último saldo informado do banco — '+stored.date.split('-').reverse().join('/')+(stored.date===invIso(todayUTC)?' (hoje)':' (registro anterior)')+'\nTotal aplicado: '+formatBRL(stored.principal)+'\nRendimento acumulado: '+formatBRL(stored.gross-stored.principal)+'\nSaldo bruto: '+formatBRL(stored.gross)+'\nIR: '+formatBRL(stored.ir)+' | IOF: '+formatBRL(stored.iof)+'\nSaldo líquido: '+formatBRL(stored.gross-stored.ir-stored.iof)+(Math.abs(principalAt(stored.date)-stored.principal)>.005?'\nAtenção: aportes registrados divergem do valor aplicado informado.':''):'Nenhum saldo real do banco informado.';
+            clear.classList.toggle('hidden',!valid);
+            edit.onclick=()=>{
+                const date=prompt('Data dos valores do banco (AAAA-MM-DD)',invIso(todayUTC));
+                if(date===null)return;
+                const parsed=Date.parse(date+'T00:00:00Z');
+                if(!/^\d{4}-\d{2}-\d{2}$/.test(date)||!Number.isFinite(parsed)||invIso(parsed)!==date||parsed>todayUTC){showToast('Data inválida ou futura.');return;}
+                const ask=(label,value)=>{
+                    const raw=prompt(label,value===undefined?'':Number(value).toFixed(2).replace('.',','));
+                    if(raw===null)return null;
+                    const clean=raw.trim();
+                    if(!/^\d+(?:[.,]\d{1,2})?$/.test(clean))return NaN;
+                    return Math.round(Number(clean.replace(',','.'))*100)/100;
+                };
+                const same=valid&&stored.date===date;
+                const principal=ask('Total aplicado no banco, sem rendimentos',same?stored.principal:principalAt(date));if(principal===null)return;
+                const gross=ask('Saldo bruto do banco nessa data',same?stored.gross:undefined);if(gross===null)return;
+                const ir=ask('IR informado pelo banco nessa data',same?stored.ir:undefined);if(ir===null)return;
+                const iof=ask('IOF informado pelo banco nessa data',same?stored.iof:undefined);if(iof===null)return;
+                if(![principal,gross,ir,iof].every(Number.isFinite)||gross<principal||ir+iof>gross-principal+.005){showToast('Valores incompatíveis. Confira os dados do banco.');return;}
+                state.investmentConfig.bankSnapshot={date,principal,gross,ir,iof};
+                saveAppData();calculateInvestmentSchedule();
+            };
+            clear.onclick=()=>{
+                if(!confirm('Remover somente o registro manual do banco?'))return;
+                delete state.investmentConfig.bankSnapshot;
+                saveAppData();calculateInvestmentSchedule();
+            };
+        }
         function calculateInvestmentSchedule() {
             const initial = Math.max(0, parseFloat(document.getElementById('inv-initial').value) || 0);
             const monthly = Math.max(0, parseFloat(document.getElementById('inv-monthly').value) || 0);
@@ -4421,14 +4465,18 @@ def gerar_diagnostico_gemini(renda, contas, dividas, aportes):
                 const netBalance=currentBalance-estIrTotal-estIofTotal;
                 const irRate=v.gain-v.iof>0?v.ir/(v.gain-v.iof):0;
                 const taxLabel=real&&closing.taxesConfirmed===true?'Confirmado pelo banco':'Impostos estimados';
-                const current=isCurrent?valuation(cutoff,false,todayUTC):null;
-                const confirmed=isCurrent&&official?valuation(confirmedCutoff,true,todayUTC):null;
+                const current=isCurrent?valuation(cutoff,false,cutoff):null;
+                const confirmed=isCurrent&&official?valuation(confirmedCutoff,true,confirmedCutoff):null;
                 const provisional=current?Math.max(0,current.gain-(confirmed?confirmed.gain:0)):0;
                 const accrued=current?Math.max(0,current.gain-previousInterest):null;
                 if(current){
                     const ir=state.investmentConfig.useIR?current.ir:0,iof=state.investmentConfig.useIR?current.iof:0;
+                    const priorClosing=state.investmentConfig.closings?.[invIso(cutoff).slice(0,7)];
+                    const exactClosing=invIso(cutoff).slice(0,7)<currentMonth && new Date(cutoff+dayMs).getUTCDate()===1 && priorClosing?.taxesConfirmed===true && Math.abs(priorClosing.gross-current.principal-current.gain)<.005 && Math.abs(priorClosing.principal-current.principal)<.005 && Number.isFinite(priorClosing.ir) && Number.isFinite(priorClosing.iof) && priorClosing.ir>=0 && priorClosing.iof>=0 && priorClosing.ir+priorClosing.iof<=current.gain+.005;
+                    const currentIr=exactClosing?priorClosing.ir:ir, currentIof=exactClosing?priorClosing.iof:iof;
                     document.getElementById('inv-current-summary').textContent=
-                        'Rendimento estimado até '+invIso(cutoff).split('-').reverse().join('/')+': '+formatBRL(current.gain)+'\nCom CDI oficial (e ajustes de fechamento, se houver): '+(confirmed?formatBRL(confirmed.gain):'indisponível')+' | Provisório: '+formatBRL(provisional)+'\nIR: '+formatBRL(ir)+' | IOF: '+formatBRL(iof)+'\nSaldo bruto: '+formatBRL(current.principal+current.gain)+' | Saldo líquido: '+formatBRL(current.principal+current.gain-ir-iof);
+                        'Cálculo automático até '+invIso(cutoff).split('-').reverse().join('/')+(initial>0?' (inclui aporte inicial simulado)':'')+'\nTotal aplicado: '+formatBRL(current.principal)+'\nRendimento acumulado: '+formatBRL(current.gain)+'\nIR: '+formatBRL(currentIr)+' | IOF: '+formatBRL(currentIof)+(exactClosing?' (confirmados)':' (estimados)')+'\nSaldo bruto: '+formatBRL(current.principal+current.gain)+'\nSaldo líquido: '+formatBRL(current.principal+current.gain-currentIr-currentIof)+'\nCom CDI oficial (e ajustes de fechamento, se houver): '+(confirmed?formatBRL(confirmed.gain):'indisponível')+' | Provisório: '+formatBRL(provisional);
+                    renderInvestmentBankSnapshot(todayUTC);
                 }
                 chartLabels.push(monthLabel);
                 chartInvestedData.push(totalInvested);
